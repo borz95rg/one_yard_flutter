@@ -2,6 +2,34 @@ import 'dart:math';
 
 import 'isometric_grid.dart';
 
+/// Human ages are stored in years; one displayed game year passes each minute
+/// at normal simulation speed.
+abstract final class ResidentAge {
+  static const toddler = 3.0;
+  static const school = 18.0;
+  static const adult = 18.0;
+  static const senior = 65.0;
+  static const fertilityEnd = 45.0;
+  static const simulationSecondsPerYear = 60.0;
+
+  /// Converts the accelerated age bands used by saves before ageUnit was added.
+  static double fromLegacy(double age, {double elapsedGameYears = 0}) {
+    // Before ageUnit was saved, residents gained one "age" unit per real
+    // second while a displayed year lasted 60 seconds. Remove those elapsed
+    // simulation years before translating the old age bands.
+    age = max(0, age - max(0, elapsedGameYears) * simulationSecondsPerYear);
+    if (age < 42) return (age / 42 * adult).clamp(0, adult).toDouble();
+    if (age < 620) {
+      return (adult + (age - 42) / (620 - 42) * (senior - adult))
+          .clamp(adult, senior)
+          .toDouble();
+    }
+    return (senior + (age - 620) / 12).clamp(senior, 105).toDouble();
+  }
+}
+
+const _humanAgeUnit = 'human_years_v1';
+
 enum ResidentActivity {
   wandering,
   walking,
@@ -10,6 +38,14 @@ enum ResidentActivity {
   waitingAtBusStop,
   ridingBus
 }
+
+const residentJobChoices = ['Фермер', 'Строитель', 'Торговец', 'Ремесленник'];
+
+String? _preferredJob(Object? value) =>
+    residentJobChoices.contains(value) ? value as String : null;
+
+typedef ResidentWaypoint = IsometricPoint? Function(
+    ResidentAgent resident, IsometricPoint target);
 
 class ResidentNeeds {
   ResidentNeeds(this.hunger, this.thirst, this.shelter);
@@ -52,6 +88,7 @@ class ResidentAgent {
     required this.needs,
     required this.morale,
     required this.wallet,
+    this.lifeExpectancy = 100,
     this.name = 'Житель',
     this.generation = 0,
     this.familyId,
@@ -63,6 +100,7 @@ class ResidentAgent {
   IsometricPoint position;
   final String gender;
   double age;
+  double lifeExpectancy;
   final String personality;
   final ResidentNeeds needs;
   double morale;
@@ -92,6 +130,8 @@ class ResidentAgent {
   double education = 0;
   double skill = 0;
   String? job;
+  String? preferredJob;
+  int? workplaceId;
   ResidentActivity activity = ResidentActivity.wandering;
   ResidentSite? target;
   ResidentSite? workSite;
@@ -116,6 +156,8 @@ class ResidentAgent {
         'y': position.y,
         'gender': gender,
         'age': age,
+        'ageUnit': _humanAgeUnit,
+        'lifeExpectancy': lifeExpectancy,
         'personality': personality,
         'needs': needs.toJson(),
         'morale': morale,
@@ -141,6 +183,8 @@ class ResidentAgent {
         'education': education,
         'skill': skill,
         'job': job,
+        'preferredJob': preferredJob,
+        'workplaceId': workplaceId,
         'activity': activity.name,
         'onShift': onShift,
         'travelingToWork': travelingToWork,
@@ -157,7 +201,8 @@ class ResidentAgent {
         'childIds': childIds,
       };
 
-  factory ResidentAgent.fromJson(Map<String, dynamic> data) {
+  factory ResidentAgent.fromJson(Map<String, dynamic> data,
+      {double legacyYearsElapsed = 0}) {
     final personalityData = data['personality'];
     final personality = personalityData is Map
         ? '${personalityData['id'] ?? 'normal'}'
@@ -167,7 +212,10 @@ class ResidentAgent {
       name: data['name'] is String ? data['name'] as String : 'Житель',
       position: IsometricPoint(_number(data['x'], 0), _number(data['y'], 0)),
       gender: data['gender'] == 'Ж' ? 'Ж' : 'М',
-      age: _number(data['age'], 90),
+      age: data['ageUnit'] == _humanAgeUnit
+          ? _number(data['age'], 30)
+          : ResidentAge.fromLegacy(_number(data['age'], 90),
+              elapsedGameYears: legacyYearsElapsed),
       personality: personality,
       needs: ResidentNeeds.fromJson(data['needs']),
       morale: _number(data['morale'], .65),
@@ -179,6 +227,8 @@ class ResidentAgent {
       ..spouseId = _optionalInteger(data['spouseId'])
       ..factionId = _optionalInteger(data['factionId'])
       ..birthTimer = _number(data['birthTimer'], 0)
+      ..lifeExpectancy =
+          _number(data['lifeExpectancy'], 100).clamp(70, 125).toDouble()
       ..happiness = _number(data['happiness'], .6)
       ..health = _number(data['health'], 1)
       ..immunity = _number(data['immunity'], .15).clamp(0, .95).toDouble()
@@ -198,6 +248,8 @@ class ResidentAgent {
       ..education = _number(data['education'], 0)
       ..skill = _number(data['skill'], 0)
       ..job = data['job'] is String ? data['job'] as String : null
+      ..preferredJob = _preferredJob(data['preferredJob'])
+      ..workplaceId = _optionalInteger(data['workplaceId'])
       ..activity = ResidentActivity.values.firstWhere(
         (value) => value.name == data['activity'],
         orElse: () => ResidentActivity.wandering,
@@ -275,7 +327,12 @@ class ResidentSimulation {
               position: IsometricPoint((rng.nextDouble() - .5) * width * .7,
                   (rng.nextDouble() - .5) * height * .7),
               gender: rng.nextBool() ? 'М' : 'Ж',
-              age: 90 + rng.nextDouble() * 260,
+              age: switch (i % 8) {
+                0 => 7 + rng.nextDouble() * 10,
+                1 => 68 + rng.nextDouble() * 14,
+                _ => 21 + rng.nextDouble() * 41,
+              },
+              lifeExpectancy: 84 + rng.nextDouble() * 20,
               personality: personalities[rng.nextInt(personalities.length)],
               needs: ResidentNeeds(.2 + rng.nextDouble() * .25,
                   .2 + rng.nextDouble() * .3, .1 + rng.nextDouble() * .2),
@@ -290,12 +347,33 @@ class ResidentSimulation {
     required List<ResidentSite> sites,
     required double width,
     required double height,
+    double legacyYearsElapsed = 0,
   }) {
     final data = source is List ? source : const [];
+    final legacyAges = data
+        .whereType<Map>()
+        .where((entry) => entry['ageUnit'] != _humanAgeUnit)
+        .map((entry) => entry['age'])
+        .whereType<num>()
+        .where((age) => age.isFinite)
+        .map((age) => age.toDouble())
+        .toList();
+    // Legacy ages accumulated once per real second, while the old year
+    // counter drifted in some saves. Infer their shared elapsed time from the
+    // cohort's oldest resident; initial residents were at most 350 units old.
+    final cohortElapsedYears = legacyAges.isEmpty
+        ? 0.0
+        : max(
+                0.0,
+                (legacyAges.reduce(max) - 350) /
+                    ResidentAge.simulationSecondsPerYear)
+            .toDouble();
+    final effectiveLegacyYears =
+        max(legacyYearsElapsed, cohortElapsedYears).toDouble();
     final people = data
         .whereType<Map>()
-        .map(
-            (entry) => ResidentAgent.fromJson(Map<String, dynamic>.from(entry)))
+        .map((entry) => ResidentAgent.fromJson(Map<String, dynamic>.from(entry),
+            legacyYearsElapsed: effectiveLegacyYears))
         .where((resident) => resident.id > 0)
         .toList();
     final simulation =
@@ -304,7 +382,9 @@ class ResidentSimulation {
       simulation._nextId = people.map((r) => r.id).reduce(max) + 1;
     }
     for (final resident in people) {
-      if (resident.age >= 42 && resident.age < 620 && resident.job != null) {
+      if (resident.age >= ResidentAge.adult &&
+          resident.age < ResidentAge.senior &&
+          resident.job != null) {
         resident.workSite = simulation._findWorkplace(resident);
       }
       if (resident.onBus) {
@@ -347,7 +427,9 @@ class ResidentSimulation {
         position: IsometricPoint((rng.nextDouble() - .5) * width * .6,
             (rng.nextDouble() - .5) * height * .6),
         gender: data['gender'] == 'Ж' ? 'Ж' : 'М',
-        age: _number(data['age'], 90 + rng.nextDouble() * 260),
+        age: ResidentAge.fromLegacy(
+            _number(data['age'], 30 + rng.nextDouble() * 30)),
+        lifeExpectancy: 90,
         personality: traits.contains(personality) ? personality : 'normal',
         needs: ResidentNeeds(.2 + rng.nextDouble() * .25,
             .2 + rng.nextDouble() * .3, .1 + rng.nextDouble() * .2),
@@ -372,6 +454,8 @@ class ResidentSimulation {
         ..education = _number(data['education'], 0)
         ..skill = _number(data['skill'], 0)
         ..job = data['job'] is String ? data['job'] as String : null
+        ..preferredJob = _preferredJob(data['preferredJob'])
+        ..workplaceId = _optionalInteger(data['workplaceId'])
         ..friendIds.addAll(_integerList(data['friendIds']))
         ..rivalIds.addAll(_integerList(data['rivalIds']))
         ..parentIds.addAll(_integerList(data['parentIds']))
@@ -390,6 +474,7 @@ class ResidentSimulation {
   final Random _rng;
   double _socialTimer = 0, _familyTimer = 0;
   final Map<int, double> _lastBusProgresses = {};
+  bool _navigating = false;
   int _nextId = 9;
 
   List<ResidentAgent> get localResidents =>
@@ -402,9 +487,12 @@ class ResidentSimulation {
         local.fold<int>(0, (v, r) => max(v, r.generation));
     return ResidentMetrics(
       population: local.length,
-      children: local.where((r) => r.age < 42).length,
-      adults: local.where((r) => r.age >= 42 && r.age < 620).length,
-      elders: local.where((r) => r.age >= 620).length,
+      children: local.where((r) => r.age < ResidentAge.adult).length,
+      adults: local
+          .where(
+              (r) => r.age >= ResidentAge.adult && r.age < ResidentAge.senior)
+          .length,
+      elders: local.where((r) => r.age >= ResidentAge.senior).length,
       couples: local.where((r) => r.spouseId != null && r.gender == 'М').length,
       familyLines: familyIds.length,
       generations: highestGeneration + 1,
@@ -424,18 +512,24 @@ class ResidentSimulation {
     int busCapacity = 4,
     bool Function(ResidentAgent)? onBusBoard,
     List<double>? busFleetProgresses,
+    ResidentWaypoint? waypoint,
+    void Function(int id)? endJourney,
+    void Function(ResidentAgent parent, ResidentAgent child)? onBirth,
+    void Function(ResidentAgent deceased)? onDeath,
   }) {
     if (!dt.isFinite || dt < 0) throw ArgumentError.value(dt, 'dt');
+    _navigating = waypoint != null;
     final shiftHours = hour >= 8 && hour < 18;
     for (final r in localResidents) {
       r.needs.hunger = _clamp(r.needs.hunger + .012 * dt);
       r.needs.thirst = _clamp(r.needs.thirst + .018 * dt);
       r.needs.shelter =
           _clamp(r.needs.shelter + .008 * (isNight ? 1.7 : 1) * dt);
-      final workingAge = r.age >= 42 && r.age < 620;
+      final workingAge =
+          r.age >= ResidentAge.adult && r.age < ResidentAge.senior;
       final hasJob = workingAge &&
           r.job != null &&
-          !const ['Ученик', 'Малыш', 'Старейшина'].contains(r.job);
+          !const ['Ученик', 'Малыш', 'Пенсионер'].contains(r.job);
       if (hasJob && shiftHours && !r.onShift && !r.travelingToWork) {
         if (r.activity == ResidentActivity.atHome ||
             (r.activity == ResidentActivity.wandering && r.target == null)) {
@@ -457,6 +551,19 @@ class ResidentSimulation {
       } else if ((!shiftHours || !hasJob) && (r.onShift || r.travelingToWork)) {
         _startJourneyHome(r, busStopProgress);
       }
+      if (isNight &&
+          r.homePosition != null &&
+          !r.returningHome &&
+          !r.onBus &&
+          !r.waitingForBus &&
+          r.activity != ResidentActivity.atHome &&
+          !r.travelingToWork &&
+          !r.onShift) {
+        _startJourneyHome(r, busStopProgress);
+      } else if (!isNight && !hasJob && r.activity == ResidentActivity.atHome) {
+        r.activity = ResidentActivity.wandering;
+        r.thinkTimer = 0;
+      }
       switch (r.activity) {
         case ResidentActivity.wandering:
           r.thinkTimer -= dt;
@@ -465,13 +572,13 @@ class ResidentSimulation {
             r.target = _findTarget(r);
             if (r.target != null) r.activity = ResidentActivity.walking;
           }
-          if (_rng.nextDouble() < .03) {
+          if (waypoint == null && _rng.nextDouble() < .03) {
             r.velocityX = (_rng.nextDouble() - .5) * 22;
             r.velocityY = (_rng.nextDouble() - .5) * 22;
           }
           r.velocityX *= .96;
           r.velocityY *= .96;
-          _move(r, r.velocityX * dt, r.velocityY * dt);
+          if (waypoint == null) _move(r, r.velocityX * dt, r.velocityY * dt);
         case ResidentActivity.walking:
           final site = r.target;
           if (site == null || site.disabled) {
@@ -479,15 +586,24 @@ class ResidentSimulation {
             r.activity = ResidentActivity.wandering;
             break;
           }
-          final dx = site.position.x - r.position.x;
-          final dy = site.position.y - r.position.y;
+          final next =
+              waypoint == null ? site.position : waypoint(r, site.position);
+          if (next == null) {
+            r.velocityX = r.velocityY = 0;
+            break;
+          }
+          final dx = next.x - r.position.x;
+          final dy = next.y - r.position.y;
           final distance = sqrt(dx * dx + dy * dy);
-          if (distance < 18) {
+          if (distance < 18 &&
+              (waypoint == null || identical(next, site.position))) {
+            endJourney?.call(r.id);
             r.velocityX *= .55;
             r.velocityY *= .55;
             if (r.waitingForBus && site.mapId == r.busOriginStopId) {
               r.activity = ResidentActivity.waitingAtBusStop;
             } else if (r.returningHome) {
+              _satisfy(r.needs, 'дом');
               r
                 ..activity = ResidentActivity.atHome
                 ..target = null
@@ -507,6 +623,7 @@ class ResidentSimulation {
             // Accelerate and turn smoothly instead of teleporting directly
             // along the target vector. The velocity also drives sprite facing.
             const maxSpeed = 55.0;
+            if (distance < .001) break;
             final desiredX = dx / distance * maxSpeed;
             final desiredY = dy / distance * maxSpeed;
             final steering = (dt * 5.5).clamp(0.0, 1.0);
@@ -549,7 +666,7 @@ class ResidentSimulation {
     // individual steering so the final positions remain separated.
     resolvePedestrianSpacing(dt: dt);
     _updateSocial(dt);
-    _updateFamilies(dt);
+    _updateFamilies(dt, onBirth: onBirth, onDeath: onDeath);
     _updateBusPassengers(
       busFleetProgresses ?? [busProgress],
       busStopProgress,
@@ -632,6 +749,15 @@ class ResidentSimulation {
       _ => const <String>[],
     };
     if (preferred.isEmpty) return null;
+    final assigned = resident.workplaceId == null
+        ? null
+        : sites
+            .where((site) =>
+                site.mapId == resident.workplaceId &&
+                !site.disabled &&
+                _has(site.role.toLowerCase(), preferred))
+            .firstOrNull;
+    if (assigned != null) return assigned;
     ResidentSite? best;
     var bestScore = double.infinity;
     for (final site in sites) {
@@ -884,11 +1010,18 @@ class ResidentSimulation {
     }
   }
 
-  void _updateFamilies(double dt) {
+  void _updateFamilies(double dt,
+      {void Function(ResidentAgent parent, ResidentAgent child)? onBirth,
+      void Function(ResidentAgent deceased)? onDeath}) {
     _familyTimer += dt;
     final locals = localResidents;
     for (final r in locals) {
-      r.age += dt;
+      r.age += dt / ResidentAge.simulationSecondsPerYear;
+    }
+    for (final deceased
+        in locals.where((r) => r.age >= r.lifeExpectancy).toList()) {
+      removeDeceasedResident(residents, deceased);
+      onDeath?.call(deceased);
     }
     if (_familyTimer >= 5) {
       _familyTimer -= 5;
@@ -921,8 +1054,15 @@ class ResidentSimulation {
         if (mother.spouseId == null ||
             mother.gender != 'Ж' ||
             locals.length >= 36 ||
-            mother.age < 75 ||
-            mother.age > 480 ||
+            mother.age < ResidentAge.adult ||
+            mother.age > ResidentAge.fertilityEnd ||
+            mother.health < .55 ||
+            mother.happiness < .48 ||
+            mother.needs.hunger > .65 ||
+            mother.needs.thirst > .7 ||
+            mother.needs.shelter > .65 ||
+            (mother.homeId != null &&
+                locals.where((r) => r.homeId == mother.homeId).length >= 4) ||
             !_hasNearbyHome(mother)) {
           continue;
         }
@@ -932,15 +1072,24 @@ class ResidentSimulation {
         if (partner == null) {
           continue;
         }
+        if (partner.health < .55 ||
+            partner.happiness < .42 ||
+            partner.needs.hunger > .7 ||
+            partner.needs.thirst > .75 ||
+            partner.needs.shelter > .7) {
+          continue;
+        }
         mother.birthTimer += 5;
-        if (mother.birthTimer >= 95 && _rng.nextDouble() < .45) {
+        if (mother.birthTimer >= ResidentAge.simulationSecondsPerYear &&
+            _rng.nextDouble() < .65) {
           mother.birthTimer = 0;
-          _createChild(mother, partner);
+          final child = _createChild(mother, partner);
+          onBirth?.call(mother, child);
         }
       }
     }
     for (final child in locals) {
-      if (child.age >= 42 ||
+      if (child.age >= ResidentAge.school ||
           child.parentIds.isEmpty ||
           child.activity == ResidentActivity.working) {
         continue;
@@ -961,7 +1110,7 @@ class ResidentSimulation {
     }
   }
 
-  void _createChild(ResidentAgent a, ResidentAgent b) {
+  ResidentAgent _createChild(ResidentAgent a, ResidentAgent b) {
     final traits = ['builder', 'explorer', 'mystic', 'normal'];
     final personality = _rng.nextDouble() < .68
         ? a.personality
@@ -986,6 +1135,7 @@ class ResidentSimulation {
           (a.position.x + b.position.x) / 2, (a.position.y + b.position.y) / 2),
       gender: _rng.nextBool() ? 'М' : 'Ж',
       age: 0,
+      lifeExpectancy: 78 + _rng.nextDouble() * 24,
       personality: personality,
       needs: ResidentNeeds(.15, .15, .1),
       morale: .8,
@@ -993,11 +1143,15 @@ class ResidentSimulation {
       generation: max(a.generation, b.generation) + 1,
       familyId: a.familyId ?? b.familyId ?? min(a.id, b.id),
     )..parentIds.addAll([a.id, b.id]);
+    child
+      ..homeId = a.homeId ?? b.homeId
+      ..homePosition = a.homePosition ?? b.homePosition;
     child.skill = (a.skill + b.skill) * .04;
     child.education = (a.education + b.education) * .06;
     residents.add(child);
     a.childIds.add(id);
     b.childIds.add(id);
+    return child;
   }
 
   bool _hasNearbyHome(ResidentAgent r) => sites.any((s) {
@@ -1022,24 +1176,43 @@ class ResidentSimulation {
   void resolvePedestrianSpacing({double dt = 1}) {
     if (!dt.isFinite || dt < 0) throw ArgumentError.value(dt, 'dt');
     final people = localResidents.where((r) => !r.onBus).toList();
+    const bucketSize = 11.0;
+    final buckets = <(int, int), List<int>>{};
     for (var i = 0; i < people.length; i++) {
-      for (var j = i + 1; j < people.length; j++) {
-        final a = people[i], b = people[j];
-        final dx = b.position.x - a.position.x;
-        final dy = b.position.y - a.position.y;
-        final distance = sqrt(dx * dx + dy * dy);
-        const desiredGap = 11.0;
-        if (distance >= desiredGap) continue;
-        final nx = distance < .001 ? (i.isEven ? 1.0 : -1.0) : dx / distance;
-        final ny = distance < .001 ? 0.0 : dy / distance;
-        final strength = min((desiredGap - distance) * .5, 2.4 * dt);
-        _move(a, -nx * strength, -ny * strength);
-        _move(b, nx * strength, ny * strength);
+      final p = people[i].position;
+      final key = ((p.x / bucketSize).floor(), (p.y / bucketSize).floor());
+      buckets.putIfAbsent(key, () => []).add(i);
+    }
+    for (var i = 0; i < people.length; i++) {
+      final p = people[i].position;
+      final bx = (p.x / bucketSize).floor(), by = (p.y / bucketSize).floor();
+      for (var x = bx - 1; x <= bx + 1; x++) {
+        for (var y = by - 1; y <= by + 1; y++) {
+          for (final j in buckets[(x, y)] ?? const <int>[]) {
+            if (j <= i) continue;
+            final a = people[i], b = people[j];
+            final dx = b.position.x - a.position.x;
+            final dy = b.position.y - a.position.y;
+            final distance = sqrt(dx * dx + dy * dy);
+            const desiredGap = 11.0;
+            if (distance >= desiredGap) continue;
+            final nx =
+                distance < .001 ? (i.isEven ? 1.0 : -1.0) : dx / distance;
+            final ny = distance < .001 ? 0.0 : dy / distance;
+            final strength = min((desiredGap - distance) * .5, 2.4 * dt);
+            _move(a, -nx * strength, -ny * strength);
+            _move(b, nx * strength, ny * strength);
+          }
+        }
       }
     }
   }
 
   void _move(ResidentAgent r, double dx, double dy) {
+    if (_navigating) {
+      r.position = IsometricPoint(r.position.x + dx, r.position.y + dy);
+      return;
+    }
     r.position = IsometricPoint(
       (r.position.x + dx).clamp(-width / 2, width / 2).toDouble(),
       (r.position.y + dy).clamp(-height / 2, height / 2).toDouble(),
@@ -1048,16 +1221,6 @@ class ResidentSimulation {
 
   static void _satisfy(ResidentNeeds n, String role) {
     final value = role.toLowerCase();
-    if (_has(value, [
-      'ферма',
-      'склад',
-      'рынок',
-      'дерево',
-      'рыболовство',
-      'животноводство'
-    ])) {
-      n.hunger = max(0, n.hunger - .55);
-    }
     if (_has(value, ['вода', 'источник', 'колодец'])) {
       n.thirst = max(0, n.thirst - .7);
     }
@@ -1066,15 +1229,15 @@ class ResidentSimulation {
     }
   }
 
-  static String _lifeStage(double age) => age < 18
+  static String _lifeStage(double age) => age < ResidentAge.toddler
       ? 'малыш'
-      : age < 42
+      : age < 13
           ? 'ребёнок'
-          : age < 72
+          : age < ResidentAge.school
               ? 'подросток'
-              : age < 620
+              : age < ResidentAge.senior
                   ? 'взрослый'
-                  : 'старейшина';
+                  : 'пенсионер';
   static bool _has(String value, List<String> terms) =>
       terms.any(value.contains);
   static double _clamp(double x) => x.clamp(0, 1).toDouble();
@@ -1091,6 +1254,26 @@ class ResidentSimulation {
             ? 2.1
             : .85;
   }
+}
+
+void removeDeceasedResident(
+    List<ResidentAgent> population, ResidentAgent deceased) {
+  final occupiedSite = deceased.onShift
+      ? deceased.workSite
+      : deceased.activity == ResidentActivity.working
+          ? deceased.target
+          : null;
+  if (occupiedSite != null) {
+    occupiedSite.users = max(0, occupiedSite.users - 1);
+  }
+  for (final resident in population) {
+    if (resident.id == deceased.id) continue;
+    if (resident.spouseId == deceased.id) resident.spouseId = null;
+    resident
+      ..friendIds.remove(deceased.id)
+      ..rivalIds.remove(deceased.id);
+  }
+  population.removeWhere((resident) => resident.id == deceased.id);
 }
 
 double _number(Object? value, double fallback) => value is num && value.isFinite

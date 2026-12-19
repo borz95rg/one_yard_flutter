@@ -1,6 +1,6 @@
 import 'isometric_grid.dart';
 
-enum PedestrianNodeType { sidewalk, crossing, entrance, park }
+enum PedestrianNodeType { sidewalk, crossing, entrance, park, road }
 
 /// A walkable node in the pedestrian network. Coordinates are grid cells,
 /// not screen pixels, so routes remain valid when the camera moves or zooms.
@@ -34,13 +34,20 @@ class PedestrianPathfinder {
   }) {
     final startNode = nodes[start];
     final goalNode = nodes[goal];
-    if (startNode == null || goalNode == null ||
-        !startNode.enabled || !goalNode.enabled) return const [];
+    if (startNode == null ||
+        goalNode == null ||
+        !startNode.enabled ||
+        !goalNode.enabled) {
+      return const [];
+    }
     if (_isCrossing(startNode) && !pedestrianGreen ||
-        _isCrossing(goalNode) && !pedestrianGreen) return const [];
+        _isCrossing(goalNode) && !pedestrianGreen) {
+      return const [];
+    }
     if (start == goal) return [start];
 
-    final frontier = PriorityQueue<_Entry>((a, b) => a.priority.compareTo(b.priority));
+    final frontier =
+        PriorityQueue<_Entry>((a, b) => a.priority.compareTo(b.priority));
     final cost = <GridCell, int>{start: 0};
     final previous = <GridCell, GridCell>{};
     frontier.add(_Entry(start, 0, 0));
@@ -51,11 +58,20 @@ class PedestrianPathfinder {
       if (current.cell == goal) break;
       for (final next in _neighbors(current.cell)) {
         final node = nodes[next];
-        if (node == null || !node.enabled ||
+        if (node == null ||
+            !node.enabled ||
             (_isCrossing(node) && !pedestrianGreen) ||
-            blockedEdges.contains(_edgeKey({current.cell, next}))) continue;
-        final nextCost = current.g +
-            (node.type == PedestrianNodeType.crossing ? 3 : 1);
+            blockedEdges.contains(_edgeKey({current.cell, next}))) {
+          continue;
+        }
+        final stepCost = switch (node.type) {
+          PedestrianNodeType.road || PedestrianNodeType.entrance => 1,
+          PedestrianNodeType.crossing || PedestrianNodeType.park => 2,
+          // Open ground remains a fallback for disconnected or new districts,
+          // but residents prefer the street network when it offers a route.
+          PedestrianNodeType.sidewalk => 3,
+        };
+        final nextCost = current.g + stepCost;
         if (nextCost >= (cost[next] ?? 1 << 30)) continue;
         cost[next] = nextCost;
         previous[next] = current.cell;
@@ -73,18 +89,26 @@ class PedestrianPathfinder {
   }
 
   Iterable<GridCell> _neighbors(GridCell cell) sync* {
-    const offsets = [GridCell(1, 0), GridCell(-1, 0), GridCell(0, 1), GridCell(0, -1)];
+    const offsets = [
+      GridCell(1, 0),
+      GridCell(-1, 0),
+      GridCell(0, 1),
+      GridCell(0, -1)
+    ];
     for (final offset in offsets) {
       yield GridCell(cell.column + offset.column, cell.row + offset.row);
     }
   }
 
-  static bool _isCrossing(PedestrianNode node) => node.type == PedestrianNodeType.crossing;
+  static bool _isCrossing(PedestrianNode node) =>
+      node.type == PedestrianNodeType.crossing;
   static int _heuristic(GridCell a, GridCell b) =>
       (a.column - b.column).abs() + (a.row - b.row).abs();
   static String _edgeKey(Set<GridCell> edge) {
-    final sorted = edge.toList()..sort((a, b) => a.column != b.column
-        ? a.column.compareTo(b.column) : a.row.compareTo(b.row));
+    final sorted = edge.toList()
+      ..sort((a, b) => a.column != b.column
+          ? a.column.compareTo(b.column)
+          : a.row.compareTo(b.row));
     return '${sorted[0].column},${sorted[0].row}|${sorted[1].column},${sorted[1].row}';
   }
 }
@@ -113,6 +137,7 @@ class PriorityQueue<T> {
     }
     _items[i] = value;
   }
+
   T removeFirst() {
     final result = _items.first;
     final last = _items.removeLast();
@@ -122,7 +147,10 @@ class PriorityQueue<T> {
       final left = i * 2 + 1;
       if (left >= _items.length) break;
       final right = left + 1;
-      final child = right < _items.length && compare(_items[right], _items[left]) < 0 ? right : left;
+      final child =
+          right < _items.length && compare(_items[right], _items[left]) < 0
+              ? right
+              : left;
       if (compare(last, _items[child]) <= 0) break;
       _items[i] = _items[child];
       i = child;

@@ -13,36 +13,42 @@ abstract interface class SaveFileStore {
 /// Saves the game in app-private storage using temp-write + rename.
 /// A previous valid save is retained as `.bak` until the next successful save.
 class GameSaveRepository {
-  GameSaveRepository(this.store);
+  GameSaveRepository(this.store, {this.slot});
 
   final SaveFileStore store;
+  final int? slot;
 
   static const String primaryName = 'one_yard_save.json';
   static const String temporaryName = 'one_yard_save.json.tmp';
   static const String backupName = 'one_yard_save.json.bak';
 
+  String get _primary =>
+      slot == null ? primaryName : 'one_yard_slot_$slot.json';
+  String get _temporary => '$_primary.tmp';
+  String get _backup => '$_primary.bak';
+
   Future<void> save(GameSave save) async {
     final encoded = save.encode();
 
     // Write and flush the complete new save before touching the current one.
-    await store.write(temporaryName, encoded);
+    await store.write(_temporary, encoded);
 
-    final hadPrimary = await store.exists(primaryName);
+    final hadPrimary = await store.exists(_primary);
     if (hadPrimary) {
-      if (await store.exists(backupName)) {
-        await store.delete(backupName);
+      if (await store.exists(_backup)) {
+        await store.delete(_backup);
       }
-      await store.rename(primaryName, backupName);
+      await store.rename(_primary, _backup);
     }
 
     try {
-      await store.rename(temporaryName, primaryName);
+      await store.rename(_temporary, _primary);
     } catch (_) {
       // Restore the previous save if promotion of the temp file fails.
       if (hadPrimary &&
-          !await store.exists(primaryName) &&
-          await store.exists(backupName)) {
-        await store.rename(backupName, primaryName);
+          !await store.exists(_primary) &&
+          await store.exists(_backup)) {
+        await store.rename(_backup, _primary);
       }
       rethrow;
     }
@@ -51,9 +57,9 @@ class GameSaveRepository {
   /// Reads primary first, then backup. A corrupt primary is never deleted
   /// automatically, so it remains available for manual diagnostics.
   Future<GameSave?> load() async {
-    if (await store.exists(primaryName)) {
+    if (await store.exists(_primary)) {
       try {
-        return GameSave.decode(await store.read(primaryName));
+        return GameSave.decode(await store.read(_primary));
       } on FormatException {
         // Fall through to the last known-good backup.
       } on UnsupportedError {
@@ -61,9 +67,9 @@ class GameSaveRepository {
       }
     }
 
-    if (await store.exists(backupName)) {
+    if (await store.exists(_backup)) {
       try {
-        return GameSave.decode(await store.read(backupName));
+        return GameSave.decode(await store.read(_backup));
       } on FormatException {
         return null;
       } on UnsupportedError {

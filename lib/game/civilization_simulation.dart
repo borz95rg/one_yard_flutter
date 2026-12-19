@@ -405,6 +405,7 @@ class CivilizationSimulation {
   int crimesResolved = 0;
   bool preventionEnabled = true;
   int festivals = 0;
+  final Map<String, int> holidayYearsCelebrated = {};
   int monuments = 0;
   int cultureLevel = 1;
   double culturePoints = 0;
@@ -422,6 +423,7 @@ class CivilizationSimulation {
   };
   final Set<String> civicBuildings = {};
   final List<CityFaction> factions = [];
+  final Map<String, double> factionAgreements = {};
   final List<HouseholdState> households = [];
   final List<WorldSettlementState> worldSettlements = [];
   final List<ForeignNationState> foreignNations = [];
@@ -460,6 +462,14 @@ class CivilizationSimulation {
     'Городское единство',
     'Путь исследователей',
   ];
+  static const seasonalHolidays = [
+    'Праздник весны',
+    'День города',
+    'Праздник урожая',
+    'Новый год',
+  ];
+  static const _holidaySeasonLength = 55.0;
+  static const _holidayStartsAt = 49.0;
 
   int get alliances => diplomacy.values.where((value) => value >= 80).length;
   int get affiliatedResidents =>
@@ -498,6 +508,7 @@ class CivilizationSimulation {
         'crimesResolved': crimesResolved,
         'preventionEnabled': preventionEnabled,
         'festivals': festivals,
+        'holidayYearsCelebrated': holidayYearsCelebrated,
         'monuments': monuments,
         'cultureLevel': cultureLevel,
         'culturePoints': culturePoints,
@@ -516,6 +527,7 @@ class CivilizationSimulation {
         'diplomacy': diplomacy,
         'civicBuildings': civicBuildings.toList(),
         'factions': factions.map((faction) => faction.toJson()).toList(),
+        'factionAgreements': factionAgreements,
         'households': households.map((home) => home.toJson()).toList(),
         'milestones': milestones,
         'educationTimer': _educationTimer,
@@ -592,6 +604,17 @@ class CivilizationSimulation {
       state._nextFactionId = max(state._nextFactionId,
           state.factions.fold(1, (next, faction) => max(next, faction.id + 1)));
     }
+    if (data['factionAgreements'] is Map) {
+      for (final entry in (data['factionAgreements'] as Map).entries) {
+        if (entry.key is String &&
+            entry.value is num &&
+            (entry.value as num).isFinite &&
+            (entry.value as num) > 0) {
+          state.factionAgreements[entry.key as String] =
+              (entry.value as num).toDouble().clamp(0, 180);
+        }
+      }
+    }
     if (data['households'] is List) {
       state.households.addAll((data['households'] as List)
           .whereType<Map>()
@@ -649,6 +672,17 @@ class CivilizationSimulation {
           .where((entry) => entry.key is String && entry.value is num)
           .map((entry) =>
               MapEntry(entry.key as String, (entry.value as num).toInt())));
+    }
+    if (data['holidayYearsCelebrated'] is Map) {
+      state.holidayYearsCelebrated.addEntries(
+        (data['holidayYearsCelebrated'] as Map)
+            .entries
+            .where((entry) => entry.key is String && entry.value is num)
+            .map((entry) => MapEntry(
+                  entry.key as String,
+                  (entry.value as num).toInt().clamp(1, 1 << 31),
+                )),
+      );
     }
     return state;
   }
@@ -779,7 +813,15 @@ class CivilizationSimulation {
     if (dt == 0) return events;
     final population = allResidents ?? residents;
     for (final resident in population.where((r) => r.settlementIndex > 0)) {
-      resident.age += dt;
+      resident.age += dt / ResidentAge.simulationSecondsPerYear;
+    }
+    final deceased = population
+        .where((r) => r.settlementIndex > 0 && r.age >= r.lifeExpectancy)
+        .toList();
+    for (final resident in deceased) {
+      removeDeceasedResident(population, resident);
+      events.add(
+          '🕯️ ${resident.name} из поселения встретил конец жизни в ${resident.age.floor()} лет.');
     }
     _yearTimer += dt;
     while (_yearTimer >= 60) {
@@ -792,6 +834,14 @@ class CivilizationSimulation {
       }
     }
     festivalCooldown = max(0, festivalCooldown - dt);
+    for (final key in factionAgreements.keys.toList()) {
+      final remaining = max(0.0, factionAgreements[key]! - dt);
+      if (remaining == 0) {
+        factionAgreements.remove(key);
+      } else {
+        factionAgreements[key] = remaining;
+      }
+    }
     _educationTimer += dt;
     _healthTimer += dt;
     _researchTimer += dt;
@@ -814,7 +864,7 @@ class CivilizationSimulation {
     }
     while (_factionTimer >= 6) {
       _factionTimer -= 6;
-      _updateFactions(residents, events);
+      _updateFactions(residents, events, market);
     }
     while (_conflictTimer >= 8) {
       _conflictTimer -= 8;
@@ -855,26 +905,28 @@ class CivilizationSimulation {
     for (final resident in residents) {
       _updateResident(resident, dt, sites,
           school: hasSchool,
-          college: hasCollege,
-          university: hasUniversity,
           clinic: hasHospital,
           market: hasMarket,
           park: hasPark);
       if (resident.activity == ResidentActivity.working &&
-          resident.age >= 42 &&
-          resident.age < 620) {
+          resident.onShift &&
+          resident.age >= ResidentAge.adult &&
+          resident.age < ResidentAge.senior &&
+          resident.workSite != null &&
+          resident.job != null &&
+          resident.job != 'Безработный') {
         final wage = _wage(resident.job);
-        resident.wallet = (resident.wallet + wage * dt).clamp(0, 99999);
-        market.treasury += wage * dt * market.taxRate;
+        market.payWage(resident, wage * dt);
       }
     }
 
     if (_educationTimer >= 6) {
       _educationTimer %= 6;
       for (final resident in residents) {
-        if (resident.age < 42 && hasSchool) {
+        if (resident.age < ResidentAge.school && hasSchool) {
           resident.education = min(100, resident.education + 3);
-        } else if (resident.age >= 42 && resident.age < 620) {
+        } else if (resident.age >= ResidentAge.adult &&
+            resident.age < ResidentAge.senior) {
           if (hasCollege) {
             resident.education = min(100, resident.education + 1.8);
           }
@@ -883,13 +935,16 @@ class CivilizationSimulation {
           }
         }
       }
-      _assignJobs(residents);
+      market.assignJobs(residents, sites);
     }
 
     if (_researchTimer >= 12) {
       _researchTimer %= 12;
       final scholars = residents
-          .where((r) => r.age >= 42 && r.age < 620 && r.education >= 58)
+          .where((r) =>
+              r.age >= ResidentAge.adult &&
+              r.age < ResidentAge.senior &&
+              r.education >= 58)
           .length;
       final universities = hasUniversity ? 1 : 0;
       final colleges = hasCollege ? 1 : 0;
@@ -1248,6 +1303,7 @@ class CivilizationSimulation {
       ..settlementIndex = destinationIndex
       ..homeId = null
       ..homePosition = null
+      ..workplaceId = null
       ..propertyValue = 0
       ..workSite = null
       ..target = null
@@ -1277,7 +1333,8 @@ class CivilizationSimulation {
         (city.y - .5) * 740,
       ),
       gender: _random.nextBool() ? 'М' : 'Ж',
-      age: 72 + _random.nextDouble() * 400,
+      age: 20 + _random.nextDouble() * 45,
+      lifeExpectancy: 78 + _random.nextDouble() * 24,
       personality: personalities[_random.nextInt(personalities.length)],
       needs: ResidentNeeds(.2, .2, .15),
       morale: city.stability,
@@ -1330,12 +1387,12 @@ class CivilizationSimulation {
 
   void _updateResident(ResidentAgent r, double dt, List<ResidentSite> sites,
       {required bool school,
-      required bool college,
-      required bool university,
       required bool clinic,
       required bool market,
       required bool park}) {
-    if (r.age < 42 && school && r.activity == ResidentActivity.working) {
+    if (r.age < ResidentAge.school &&
+        school &&
+        r.activity == ResidentActivity.working) {
       r.education = min(100, r.education + dt * .55);
     } else if (r.activity == ResidentActivity.working) {
       r.skill = min(100, r.skill + dt * .12);
@@ -1375,21 +1432,21 @@ class CivilizationSimulation {
       r.sick = true;
       r.illness = 'ослабление здоровья';
     }
-    r.happiness = (r.happiness + dt * (r.health - .7) * .0008).clamp(.05, 1);
+    final unemployed = r.age >= ResidentAge.adult &&
+        r.age < ResidentAge.senior &&
+        r.job == 'Безработный';
+    r.happiness = (r.happiness +
+            dt * ((r.health - .7) * .0008 - (unemployed ? .0003 : 0)))
+        .clamp(.05, 1);
+    if (unemployed) {
+      r.morale = max(.05, r.morale - dt * .00008);
+    }
     if (r.needs.hunger > .9) {
       r.happiness = max(.05, r.happiness - dt * .0007);
     }
     if (park) r.happiness = min(1, r.happiness + dt * .00015);
-    if (college && r.education >= 58 && r.age >= 42 && r.job == 'Фермер') {
-      r.job = 'Специалист';
-    }
-    if (university && r.education >= 82 && r.age >= 42) {
-      r.job = r.personality == 'builder' ? 'Инженер' : 'Учёный';
-    }
-    if (market && r.wallet > 2 && _random.nextDouble() < dt * .025) {
-      r.wallet -= 2;
-      r.needs.hunger = max(0, r.needs.hunger - .16);
-      r.happiness = min(1, r.happiness + .035);
+    if (market && _random.nextDouble() < dt * .025) {
+      r.happiness = min(1, r.happiness + .015);
     }
   }
 
@@ -1481,7 +1538,9 @@ class CivilizationSimulation {
 
   void _updateGovernment(List<ResidentAgent> residents, MarketState market,
       bool hasPolice, bool hasFireStation, List<String> events) {
-    final adults = residents.where((r) => r.age >= 42 && r.age < 620).toList();
+    final adults = residents
+        .where((r) => r.age >= ResidentAge.adult && r.age < ResidentAge.senior)
+        .toList();
     if (rulerId == null && residents.length >= 8 && adults.isNotEmpty) {
       adults.sort((a, b) => (b.education + b.morale * 100)
           .compareTo(a.education + a.morale * 100));
@@ -1686,6 +1745,7 @@ class CivilizationSimulation {
     if (factions.length < 2 || _random.nextDouble() >= .16) return;
     for (var i = 0; i < factions.length - 1; i++) {
       final a = factions[i], b = factions[i + 1];
+      if (hasFactionAgreement(a.id, b.id)) continue;
       if (a.memberIds.length + b.memberIds.length < 6 ||
           _averageAffinity(a, b, residents) <= .28) {
         continue;
@@ -1709,7 +1769,69 @@ class CivilizationSimulation {
     }
   }
 
-  void _createFaction(List<ResidentAgent> members, List<String> events) {
+  String _factionPair(int a, int b) => a < b ? '$a:$b' : '$b:$a';
+
+  bool hasFactionAgreement(int a, int b) =>
+      (factionAgreements[_factionPair(a, b)] ?? 0) > 0;
+
+  String proposeFactionAgreement(int a, int b) {
+    if (a == b ||
+        !factions.any((f) => f.id == a) ||
+        !factions.any((f) => f.id == b)) {
+      return 'Выберите две существующие группировки.';
+    }
+    if (hasFactionAgreement(a, b)) return 'Соглашение уже действует.';
+    final first = factions.firstWhere((f) => f.id == a);
+    final second = factions.firstWhere((f) => f.id == b);
+    factionAgreements[_factionPair(a, b)] = 180;
+    final event = 'Соглашение между «${first.name}» и «${second.name}».';
+    _addHistory('Группировки', event);
+    return event;
+  }
+
+  /// Creates a named group from available adult residents in the simulation.
+  String createPlayerFaction(
+      String name, int color, List<ResidentAgent> residents) {
+    final cleaned = name.trim();
+    if (cleaned.isEmpty || cleaned.length > 24) {
+      return 'Введите название длиной до 24 символов.';
+    }
+    if (factions.any((f) => f.name.toLowerCase() == cleaned.toLowerCase())) {
+      return 'Такое название уже используется.';
+    }
+    if (factions.length >= 8) return 'В городе уже восемь группировок.';
+    final available = <ResidentAgent>[];
+    final remaining = {for (final f in factions) f.id: f.memberIds.length};
+    final candidates = [...residents]..sort((a, b) =>
+        (a.factionId == null ? 0 : 1).compareTo(b.factionId == null ? 0 : 1));
+    for (final resident in candidates) {
+      if (resident.age < ResidentAge.adult ||
+          resident.age >= ResidentAge.senior) {
+        continue;
+      }
+      final group = resident.factionId;
+      if (group != null && (remaining[group] ?? 0) <= 2) continue;
+      available.add(resident);
+      if (group != null) remaining[group] = remaining[group]! - 1;
+      if (available.length == 3) break;
+    }
+    if (available.length < 3) {
+      return 'Недостаточно взрослых жителей для новой группировки.';
+    }
+    for (final resident in available) {
+      for (final faction in factions) {
+        faction.memberIds.remove(resident.id);
+      }
+    }
+    final events = <String>[];
+    _createFaction(available, events,
+        nameOverride: cleaned, colorOverride: color);
+    _addHistory('Группировки', events.first);
+    return events.first;
+  }
+
+  void _createFaction(List<ResidentAgent> members, List<String> events,
+      {String? nameOverride, int? colorOverride}) {
     const names = [
       'Красные дворы',
       'Синие ворота',
@@ -1733,12 +1855,12 @@ class CivilizationSimulation {
     final leader = [...members]
       ..sort((a, b) => b.friendIds.length.compareTo(a.friendIds.length));
     final head = leader.first;
-    final name =
+    final name = nameOverride ??
         names[(id - 1) % names.length] + (id > names.length ? ' $id' : '');
     factions.add(CityFaction(
       id: id,
       name: name,
-      color: colors[(id - 1) % colors.length],
+      color: colorOverride ?? colors[(id - 1) % colors.length],
       memberIds: members.map((r) => r.id).toList(),
       leaderId: head.id,
       x: head.position.x,
@@ -1746,9 +1868,9 @@ class CivilizationSimulation {
       strength: members.length * 10,
       morale: .65,
       territory: 75,
-      treasury: 24 + members.length * 3,
-      food: 18 + members.length * 2,
-      materials: (8 + members.length).toDouble(),
+      treasury: 0,
+      food: 0,
+      materials: 0,
       buildings: ['Штаб'],
       district: 'Новый квартал',
     ));
@@ -1760,7 +1882,8 @@ class CivilizationSimulation {
     events.add('🎌 Образовалась группировка «$name»');
   }
 
-  void _updateFactions(List<ResidentAgent> residents, List<String> events) {
+  void _updateFactions(
+      List<ResidentAgent> residents, List<String> events, MarketState market) {
     const milestones = [
       (5, 'Рынок', 28.0, 8.0),
       (7, 'Мастерская', 42.0, 15.0),
@@ -1785,30 +1908,34 @@ class CivilizationSimulation {
       final members =
           faction.memberIds.map((id) => _findResident(residents, id)!).toList();
       final leader =
-          _findResident(residents, faction.leaderId) ?? members.first;
+          members.where((r) => r.id == faction.leaderId).firstOrNull ??
+              members.first;
       faction
         ..leaderId = leader.id
-        ..x = members.fold<double>(0, (sum, r) => sum + r.position.x) /
-            members.length
-        ..y = members.fold<double>(0, (sum, r) => sum + r.position.y) /
-            members.length
         ..strength = members.length * 10 +
             members.fold<int>(0, (sum, r) => sum + r.friendIds.length) * .5
         ..morale =
             members.fold<double>(0, (sum, r) => sum + r.morale) / members.length
         ..territory =
             55 + min(70, members.length * 3) + faction.expansionLevel * 8;
-      final workers =
-          members.where((r) => r.activity == ResidentActivity.working).length;
-      final builders = members.where((r) => r.personality == 'builder').length;
-      final income = max(1, workers * 1.4 + members.length * .45);
+      var contributions = 0.0;
+      for (final member in members) {
+        final contribution = min(.08, max(0.0, member.wallet - 1));
+        member.wallet -= contribution;
+        contributions += contribution;
+      }
+      faction.treasury += contributions;
+      final (food, materials, cost) = market.sellFactionSupplies(
+          max(0.0, faction.treasury - 40),
+          foodWanted: max(0.0, members.length * .5 - faction.food),
+          materialsWanted: max(0.0, 85 - faction.materials),
+          foodReserve: max(3.0, residents.length * 2.0));
       faction
-        ..treasury = max(0, faction.treasury + income - members.length * .28)
-        ..food = max(0,
-            faction.food + max(.5, members.length * .22) - members.length * .32)
-        ..materials += builders * .65
-        ..tradeBalance += income;
-      if (faction.food < 2) {
+        ..treasury = max(0, faction.treasury - cost)
+        ..food += food
+        ..materials += materials
+        ..tradeBalance -= cost;
+      if (members.any((r) => r.needs.hunger >= .65)) {
         faction.morale = max(.12, faction.morale - .035);
         for (final resident in members) {
           resident.morale = max(.1, resident.morale - .025);
@@ -1853,10 +1980,18 @@ class CivilizationSimulation {
             b.buildings.contains('Рынок') &&
             _distance(a.x, a.y, b.x, b.y) < 260 &&
             _random.nextDouble() < .3) {
-          a.treasury += 5;
-          b.treasury += 5;
-          a.food = max(0, a.food - 1);
-          b.food = max(0, b.food - 1);
+          final seller = a.food >= b.food ? a : b;
+          final buyer = identical(seller, a) ? b : a;
+          const price = 3.0;
+          if (seller.food < 1 || buyer.treasury < price) continue;
+          seller
+            ..food -= 1
+            ..treasury += price
+            ..tradeBalance += price;
+          buyer
+            ..food += 1
+            ..treasury -= price
+            ..tradeBalance -= price;
           events.add(
               '🪙 Торговля между «${a.name}» и «${b.name}» принесла доход');
         }
@@ -1871,6 +2006,7 @@ class CivilizationSimulation {
       final a = factions[i];
       for (var j = i + 1; j < factions.length; j++) {
         final b = factions[j];
+        if (hasFactionAgreement(a.id, b.id)) continue;
         if (_distance(a.x, a.y, b.x, b.y) > (a.territory + b.territory) * .55) {
           continue;
         }
@@ -1888,12 +2024,26 @@ class CivilizationSimulation {
         final loser = identical(winner, a) ? b : a;
         winner.conflictsWon++;
         loser.conflictsLost++;
+        winner.expansionLevel = min(6, winner.expansionLevel + 1);
+        loser.expansionLevel = max(1, loser.expansionLevel - 1);
         winner.morale = min(1, winner.morale + .08);
         loser.morale = max(.15, loser.morale - .12);
         for (final id in loser.memberIds) {
           final resident = _findResident(residents, id);
           if (resident != null) {
             resident.morale = max(.1, resident.morale - .08);
+          }
+        }
+        // Nearby residents feel the disruption, with civic services reducing it.
+        final impact =
+            civicBuildings.contains('Полицейский участок') ? .015 : .035;
+        for (final resident in residents) {
+          if (resident.factionId != null) continue;
+          final distance = _distance(
+              resident.position.x, resident.position.y, loser.x, loser.y);
+          if (distance < loser.territory) {
+            resident.morale = max(.1,
+                resident.morale - impact * (1 - distance / loser.territory));
           }
         }
         if (loser.conflictsLost >= 2 &&
@@ -1969,6 +2119,57 @@ class CivilizationSimulation {
     return '🎉 $tradition: настроение и культурное влияние растут';
   }
 
+  String holidayForecast(int seasonIndex, double seasonTimer, int worldYear) {
+    var season = seasonIndex.clamp(0, seasonalHolidays.length - 1);
+    final currentHoliday = seasonalHolidays[season];
+    final alreadyCelebrated =
+        holidayYearsCelebrated[currentHoliday] == worldYear;
+    if (seasonTimer >= _holidayStartsAt && !alreadyCelebrated) {
+      return '$currentHoliday · сегодня';
+    }
+    var remaining = _holidayStartsAt - seasonTimer;
+    if (alreadyCelebrated) {
+      season = (season + 1) % seasonalHolidays.length;
+      remaining += _holidaySeasonLength;
+    }
+    return '${seasonalHolidays[season]} · через ${remaining.ceil()} игровых дней';
+  }
+
+  String? celebrateSeasonalHoliday({
+    required int seasonIndex,
+    required double seasonTimer,
+    required int worldYear,
+    required MarketState market,
+    required List<ResidentAgent> residents,
+  }) {
+    if (residents.isEmpty || seasonTimer < _holidayStartsAt) return null;
+    final season = seasonIndex.clamp(0, seasonalHolidays.length - 1);
+    final holiday = seasonalHolidays[season];
+    if (holidayYearsCelebrated[holiday] == worldYear) return null;
+
+    holidayYearsCelebrated[holiday] = worldYear;
+    final cost = 8 + residents.length * .45;
+    final funded = market.treasury >= cost;
+    if (funded) market.treasury -= cost;
+    final morale = funded ? .08 : .025;
+    final happiness = funded ? .1 : .03;
+    for (final resident in residents) {
+      resident.morale = min(1, resident.morale + morale);
+      resident.happiness = min(1, resident.happiness + happiness);
+    }
+    festivals++;
+    culturePoints += funded ? 7 + residents.length * .1 : 2;
+    heritage += funded ? .5 : .1;
+    final celebrationName = season == 3 ? '$holiday ${worldYear + 1}' : holiday;
+    final expense = funded
+        ? 'Казна потратила ${cost.ceil()} монет.'
+        : 'Из-за нехватки денег праздник прошёл скромно.';
+    final event =
+        '🎉 Город отмечает «$celebrationName». $expense Настроение жителей повысилось.';
+    _addHistory('Праздник', event);
+    return event;
+  }
+
   String recruitArmy(MarketState market) {
     final count = min(5, (market.treasury / 8).floor());
     if (count < 1) return 'Для найма бойцов нужно 8 монет за человека';
@@ -2038,35 +2239,6 @@ class CivilizationSimulation {
 
   void setTaxRate(MarketState market, double rate) {
     market.taxRate = rate.clamp(0, .5).toDouble();
-  }
-
-  void _assignJobs(List<ResidentAgent> residents) {
-    for (final r in residents) {
-      if (r.age < 18) {
-        r.job = 'Малыш';
-      } else if (r.age < 42) {
-        r.job = 'Ученик';
-      } else if (r.age >= 620) {
-        r.job = 'Старейшина';
-      } else if (r.education >= 82) {
-        r.job = r.personality == 'builder' ? 'Инженер' : 'Учёный';
-      } else if (r.education >= 58) {
-        r.job = r.personality == 'normal'
-            ? 'Учитель'
-            : r.personality == 'explorer'
-                ? 'Врач'
-                : 'Специалист';
-      } else if (r.job == 'Рыбак' || r.job == 'Скотник') {
-        // Keep site-specific food jobs assigned by the market simulation.
-      } else {
-        r.job = switch (r.personality) {
-          'builder' => 'Строитель',
-          'explorer' => 'Курьер',
-          'mystic' => 'Наставник',
-          _ => 'Фермер',
-        };
-      }
-    }
   }
 
   static double _wage(String? job) => switch (job) {

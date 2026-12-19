@@ -41,18 +41,15 @@ class NatureSimulation {
       if (season == 1) {
         final yieldBoost =
             max(0.35, nature['soil']! / 100) * (weather == 'Засуха' ? 0.35 : 1);
-        final harvest = max(
-            1,
-            (residentCount * 0.16 * yieldBoost +
-                    farmCount *
-                        1.2 *
-                        yieldBoost *
-                        (1 + (technologyLevel - 1) * .08))
-                .floor());
+        final harvest = farmCount == 0
+            ? 0
+            : (farmCount * 2.4 * yieldBoost * (1 + (technologyLevel - 1) * .08))
+                .floor();
         nextFood += harvest;
-        nature['harvests'] = nature['harvests']! + 1;
-        events.add(
-            'Весенний посев и ранний урожай с $farmCount ферм: +$harvest еды');
+        if (farmCount > 0) nature['harvests'] = nature['harvests']! + 1;
+        events.add(farmCount > 0
+            ? 'Весенний посев и ранний урожай с $farmCount ферм: +$harvest еды'
+            : 'Весна: для урожая городу нужны фермы');
         nature['cropProgress'] = farmCount > 0 ? 0.18 : 0;
       } else if (season == 2) {
         final soilYield = max(0.3, nature['soil']! / 100);
@@ -62,11 +59,12 @@ class NatureSimulation {
             soilYield *
             weatherYield *
             (1 + (technologyLevel - 1) * .12);
-        final harvest =
-            max(1, (residentCount * 0.16 * soilYield + farmHarvest).floor());
+        final harvest = farmCount == 0 ? 0 : farmHarvest.floor();
         nextFood += harvest;
-        nature['harvests'] = nature['harvests']! + 1;
-        events.add('Осенний сбор урожая с $farmCount ферм: +$harvest еды');
+        if (farmCount > 0) nature['harvests'] = nature['harvests']! + 1;
+        events.add(farmCount > 0
+            ? 'Осенний сбор урожая с $farmCount ферм: +$harvest еды'
+            : 'Осень: для урожая городу нужны фермы');
         nature['cropProgress'] = 0;
       } else {
         events.add('Наступил сезон: ${seasonNames[season]}');
@@ -187,4 +185,3 @@ class NatureTickResult {
   final double residentMoraleDelta;
   final List<String> events;
 }
-

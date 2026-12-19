@@ -36,6 +36,19 @@ class MemorySaveFileStore implements SaveFileStore {
 
 void main() {
   group('GameSaveRepository', () {
+    test('manual slots and autosave are independent', () async {
+      final store = MemorySaveFileStore();
+      final automatic = GameSaveRepository(store);
+      final first = GameSaveRepository(store, slot: 1);
+      final second = GameSaveRepository(store, slot: 2);
+      await automatic.save(GameSave.create(payload: {'city': 0}));
+      await first.save(GameSave.create(payload: {'city': 1}));
+      await second.save(GameSave.create(payload: {'city': 2}));
+      expect((await automatic.load())?.payload['city'], 0);
+      expect((await first.load())?.payload['city'], 1);
+      expect((await second.load())?.payload['city'], 2);
+    });
+
     test('writes and reloads a save', () async {
       final store = MemorySaveFileStore();
       final repository = GameSaveRepository(store);
@@ -58,7 +71,8 @@ void main() {
       expect(store.files.containsKey(GameSaveRepository.backupName), isTrue);
       expect((await repository.load())?.payload['day'], 2);
       expect(
-        GameSave.decode(store.files[GameSaveRepository.backupName]!).payload['day'],
+        GameSave.decode(store.files[GameSaveRepository.backupName]!)
+            .payload['day'],
         1,
       );
     });
